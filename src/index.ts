@@ -5,7 +5,9 @@ import { ensureSchema } from "./db.ts";
 import { EVENT_COLUMNS, parseEventRow } from "./model.ts";
 import { adminLogin, createSession, destroySession, getSession, rateLimit, requestLoginCode, requireSession, verifyLoginCode } from "./auth.ts";
 import { getSettings } from "./settings.ts";
-import { handleBook } from "./bookings.ts";
+import { handleBook, handleStripeEvent, releaseExpired } from "./bookings.ts";
+import { BOOKING_COLUMNS, cancelBooking, canCustomerCancel } from "./cancel.ts";
+import { verifyWebhook } from "./stripe.ts";
 import { handleAdmin, parseBookingRow } from "./admin.ts";
 
 export type { Env };
@@ -32,15 +34,17 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
     // ---------- öffentlich ----------
     if (get && action === "init") {
-      const [settings, evRes, cnt] = await Promise.all([
+      await releaseExpired(db);
+      const [settings, evRes, cnt, grp] = await Promise.all([
         getSettings(db),
         db.prepare(`SELECT ${EVENT_COLUMNS} FROM events ORDER BY event_date ASC`).all(),
-        db.prepare("SELECT event_id, COUNT(*) AS c FROM tickets GROUP BY event_id").all()
+        db.prepare("SELECT event_id, COUNT(*) AS c FROM tickets GROUP BY event_id").all(),
+        db.prepare("SELECT id, name, description FROM event_groups ORDER BY name").all()
       ]);
       const sold: Record<string, number> = {};
       for (const r of (cnt.results || []) as any[]) sold[r.event_id] = Number(r.c);
       const events = ((evRes.results || []) as any[]).map((r) => parseEventRow(r, sold[r.id] || 0));
-      return json({ ok: true, settings, events });
+      return json({ ok: true, settings, events, groups: grp.results || [], payment: { cash: settings.payCashEnabled === "1", online: settings.payOnlineEnabled === "1" && Boolean(env.STRIPE_SECRET_KEY) } });
     }
 
     if (get && action === "seats") {
@@ -86,10 +90,33 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
     if (get && action === "my-bookings") {
       const s = await requireSession(db, request, "user");
-      const res = await db.prepare(
-        "SELECT id, customer_name, customer_email, items_json, ticket_count, total, status, mail_status, created_at FROM bookings WHERE lower(customer_email) = ? ORDER BY created_at DESC"
-      ).bind(s.email).all();
-      return json({ ok: true, email: s.email, bookings: ((res.results || []) as any[]).map(parseBookingRow) });
+      const settings = await getSettings(db);
+      const res = await db.prepare(`SELECT ${BOOKING_COLUMNS} FROM bookings WHERE lower(customer_email) = ? ORDER BY created_at DESC`).bind(s.email).all();
+      const bookings = ((res.results || []) as any[]).map((r) => ({ ...parseBookingRow(r), canCancel: canCustomerCancel(settings, r) }));
+      return json({ ok: true, email: s.email, bookings, cancelHours: Number(settings.cancelHours), cancelEnabled: settings.cancelEnabled === "1" });
+    }
+
+    if (post && action === "cancel-booking") {
+      const s = await requireSession(db, request, "user");
+      const body = await readJson(request);
+      const row: any = await db.prepare(`SELECT ${BOOKING_COLUMNS} FROM bookings WHERE id = ?`).bind(String(body.id || "")).first();
+      if (!row || String(row.customer_email).toLowerCase() !== s.email) throw new HttpError(404, "Buchung nicht gefunden.");
+      if (!canCustomerCancel(await getSettings(db), row)) throw new HttpError(403, "Diese Buchung kann nicht mehr online storniert werden. Bitte kontaktiere den Veranstalter.");
+      return json({ ok: true, ...(await cancelBooking(env, row.id, "kunde", "", true)) });
+    }
+
+    if (get && action === "order-status") {
+      const row: any = await db.prepare("SELECT status, payment_status FROM bookings WHERE id = ?").bind(clip(url.searchParams.get("id"), 20)).first();
+      return json({ ok: true, status: row ? row.status : "unbekannt", paymentStatus: row ? row.payment_status : "" });
+    }
+
+    if (post && action === "stripe-webhook") {
+      const payload = await request.text();
+      if (!env.STRIPE_WEBHOOK_SECRET || !(await verifyWebhook(env.STRIPE_WEBHOOK_SECRET, payload, request.headers.get("Stripe-Signature") || ""))) {
+        return json({ ok: false, error: "Ungültige Signatur." }, 400);
+      }
+      await handleStripeEvent(env, JSON.parse(payload));
+      return json({ ok: true });
     }
 
     // ---------- Admin ----------

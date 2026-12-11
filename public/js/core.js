@@ -114,21 +114,31 @@
     if (open.length) PT.closeModal(open[open.length - 1].id);
   });
 
-  PT.confirm = ({ title, text = "", ok = "OK", danger = false }) =>
+  /* Allgemeiner Dialog. Optionen: title, text, ok, danger, input:{label,value}, reason:true (Hinweis + Mail-Checkbox).
+     Ergebnis: false (abgebrochen) oder { input, reason, notify } */
+  PT.ask = (o) =>
     new Promise((resolve) => {
-      document.getElementById("confirmTitle").textContent = title;
-      document.getElementById("confirmText").textContent = text;
-      const b = document.getElementById("confirmOk");
-      b.textContent = ok;
-      b.className = "btn " + (danger ? "danger" : "primary");
+      const $id = (i) => document.getElementById(i);
+      $id("confirmTitle").textContent = o.title;
+      $id("confirmText").textContent = o.text || "";
+      const b = $id("confirmOk");
+      b.textContent = o.ok || "OK";
+      b.className = "btn " + (o.danger ? "danger" : "primary");
+      $id("confirmInputWrap").hidden = !o.input;
+      if (o.input) { $id("confirmInputLabel").textContent = o.input.label; $id("confirmInput").value = o.input.value || ""; }
+      $id("confirmReasonWrap").hidden = !o.reason;
+      $id("confirmReason").value = ""; $id("confirmNotify").checked = true;
       PT._confirmResolve = resolve;
+      PT._confirmRead = () => ({ input: $id("confirmInput").value.trim(), reason: $id("confirmReason").value.trim(), notify: $id("confirmNotify").checked });
       PT.openModal("confirmModal");
+      if (o.input) setTimeout(() => $id("confirmInput").focus(), 40);
     });
+  PT.confirm = (o) => PT.ask(o).then((r) => !!r);
 
   /* ---------- Aktionen per data-act (Event-Delegation) ---------- */
   PT.actions = {
     "close-modal": (d) => PT.closeModal(d.v),
-    "confirm-yes": () => { const r = PT._confirmResolve; PT._confirmResolve = null; PT.closeModal("confirmModal"); r && r(true); },
+    "confirm-yes": () => { const r = PT._confirmResolve, v = PT._confirmRead ? PT._confirmRead() : {}; PT._confirmResolve = null; PT.closeModal("confirmModal"); r && r(v); },
     "confirm-no": () => PT.closeModal("confirmModal"),
     go: (d) => PT.go(d.v),
     "scroll-events": () => document.getElementById("eventsSection").scrollIntoView({ behavior: "smooth" })

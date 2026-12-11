@@ -4,6 +4,7 @@ import { HttpError, clip, isEmail, readJson, rid, round2 } from "./util.ts";
 import { EVENT_COLUMNS, blockCapacity, gaSeatId, isValidSeat, parseEventRow } from "./model.ts";
 import { getSession, rateLimit } from "./auth.ts";
 import { getSettings } from "./settings.ts";
+import { createCheckout, type CheckoutLine } from "./stripe.ts";
 import { sendMail, bookingMail } from "./mail.ts";
 
 const MAX_TICKETS = 20;
@@ -23,6 +24,7 @@ export async function handleBook(env: Env, request: Request, ip: string) {
   const body = await readJson(request);
   await rateLimit(db, `book:ip:${ip}`, 20, 3600, "Zu viele Buchungen in kurzer Zeit. Bitte versuche es später erneut.");
 
+  await releaseExpired(db);
   const session = await getSession(db, request, "user");
   const name = clip(body.customerName, 100);
   const email = session ? session.email : clip(body.customerEmail, 254).toLowerCase();
@@ -108,11 +110,22 @@ export async function handleBook(env: Env, request: Request, ip: string) {
   const total = round2(items.reduce((s, i) => s + i.price, 0));
   const orderId = rid("PT-", 8);
 
+  // Zahlungsart prüfen (Admin legt fest, was erlaubt ist)
+  const settings = await getSettings(db);
+  const cashOk = settings.payCashEnabled === "1";
+  const onlineOk = settings.payOnlineEnabled === "1" && Boolean(env.STRIPE_SECRET_KEY);
+  let method = String(body.payment || "");
+  if (total === 0) method = "kostenlos";
+  else if (method === "bar" && !cashOk) throw new HttpError(400, "Barzahlung ist für diesen Shop nicht aktiviert.");
+  else if (method === "online" && !onlineOk) throw new HttpError(400, "Online-Zahlung ist aktuell nicht verfügbar.");
+  else if (method !== "bar" && method !== "online") throw new HttpError(400, "Bitte wähle eine Zahlungsart.");
+  const pending = method === "online";
+
   // Buchung + Tickets atomar speichern (UNIQUE-Index verhindert Doppelbuchungen bei Gleichzeitigkeit)
   try {
     await db.batch([
-      db.prepare("INSERT INTO bookings (id, customer_name, customer_email, items_json, ticket_count, total, status, mail_status) VALUES (?, ?, ?, ?, ?, ?, 'bestätigt', 'ausstehend')")
-        .bind(orderId, name, email, JSON.stringify(items), items.length, total),
+      db.prepare("INSERT INTO bookings (id, customer_name, customer_email, items_json, ticket_count, total, status, mail_status, payment_method, payment_status) VALUES (?, ?, ?, ?, ?, ?, ?, 'ausstehend', ?, ?)")
+        .bind(orderId, name, email, JSON.stringify(items), items.length, total, pending ? "zahlung offen" : "bestätigt", method, method === "kostenlos" ? "bezahlt" : "offen"),
       ...items.map((i) => db.prepare("INSERT INTO tickets (booking_id, event_id, block, seat, price) VALUES (?, ?, ?, ?, ?)")
         .bind(orderId, i.eventId, i.block, i.seat, i.price))
     ]);
@@ -123,15 +136,75 @@ export async function handleBook(env: Env, request: Request, ip: string) {
     throw e;
   }
 
-  // Bestätigung erst nach erfolgreicher Buchung senden
-  let mailStatus = "nicht konfiguriert";
-  if (env.RESEND_API_KEY) {
-    const settings = await getSettings(db);
-    const sent = await sendMail(env, { to: email, ...bookingMail(settings, { orderId, name, items, total }) });
-    if (!sent.ok) console.error("Buchungsmail fehlgeschlagen:", sent.error);
-    mailStatus = sent.ok ? "gesendet" : "fehler";
+  // Online: weiter zu Stripe. Die Bestätigung kommt erst nach erfolgreicher Zahlung (Webhook).
+  if (pending) {
+    const grouped = new Map<string, CheckoutLine>();
+    for (const i of items) {
+      const k = `${i.eventId}|${i.block}`;
+      const g = grouped.get(k) || { name: `${i.eventTitle} – ${i.blockName}`, cents: Math.round(i.price * 100), qty: 0 };
+      g.qty++; grouped.set(k, g);
+    }
+    try {
+      const co = await createCheckout(env, { orderId, email, lines: [...grouped.values()], methods: settings.payMethods, origin: new URL(request.url).origin });
+      await db.prepare("UPDATE bookings SET stripe_session = ? WHERE id = ?").bind(co.id, orderId).run();
+      return { ok: true, orderId, total, checkoutUrl: co.url, ticketCount: items.length, email };
+    } catch (e: any) {
+      console.error("Stripe-Fehler:", e?.message);
+      await db.batch([db.prepare("DELETE FROM tickets WHERE booking_id = ?").bind(orderId), db.prepare("UPDATE bookings SET status = 'storniert', cancel_note = 'Zahlung nicht gestartet' WHERE id = ?").bind(orderId)]);
+      throw new HttpError(502, "Die Online-Zahlung konnte nicht gestartet werden. Bitte versuche es erneut oder zahle bar.");
+    }
   }
-  await db.prepare("UPDATE bookings SET mail_status = ? WHERE id = ?").bind(mailStatus, orderId).run();
 
-  return { ok: true, orderId, total, mailStatus, ticketCount: items.length, email };
+  const mailStatus = await sendConfirmation(env, orderId);
+  return { ok: true, orderId, total, mailStatus, ticketCount: items.length, email, payment: method };
+}
+
+/** Bestätigungsmail senden und Status speichern */
+export async function sendConfirmation(env: Env, orderId: string): Promise<string> {
+  const db = env.paradis_db;
+  let status = "nicht konfiguriert";
+  if (env.RESEND_API_KEY) {
+    const row: any = await db.prepare("SELECT customer_name, customer_email, items_json, total, payment_method, payment_status FROM bookings WHERE id = ?").bind(orderId).first();
+    if (row) {
+      const settings = await getSettings(db);
+      const sent = await sendMail(env, { to: row.customer_email, ...bookingMail(settings, { orderId, name: row.customer_name, items: JSON.parse(row.items_json), total: Number(row.total), payment: { method: row.payment_method, status: row.payment_status } }) });
+      if (!sent.ok) console.error("Buchungsmail fehlgeschlagen:", sent.error);
+      status = sent.ok ? "gesendet" : "fehler";
+    }
+  }
+  await db.prepare("UPDATE bookings SET mail_status = ? WHERE id = ?").bind(status, orderId).run();
+  return status;
+}
+
+/** Online-Buchungen ohne Zahlung nach 40 Minuten freigeben */
+export async function releaseExpired(db: D1Database) {
+  const res = await db.prepare("SELECT id FROM bookings WHERE status = 'zahlung offen' AND created_at < datetime('now', '-40 minutes')").all();
+  for (const r of (res.results || []) as any[]) {
+    await db.batch([
+      db.prepare("DELETE FROM tickets WHERE booking_id = ?").bind(r.id),
+      db.prepare("UPDATE bookings SET status = 'storniert', cancel_note = 'Zahlung nicht abgeschlossen' WHERE id = ?").bind(r.id)
+    ]);
+  }
+}
+
+/** Stripe-Webhook: Zahlung bestätigt / abgelaufen */
+export async function handleStripeEvent(env: Env, evt: any) {
+  const db = env.paradis_db;
+  const obj = evt?.data?.object || {};
+  const orderId = String(obj.client_reference_id || obj.metadata?.orderId || "");
+  if (!orderId) return;
+  const row: any = await db.prepare("SELECT status FROM bookings WHERE id = ?").bind(orderId).first();
+  if (!row) return;
+  const paid = evt.type === "checkout.session.async_payment_succeeded" || (evt.type === "checkout.session.completed" && obj.payment_status === "paid");
+  if (paid && row.status !== "bestätigt") {
+    await db.prepare("UPDATE bookings SET status = 'bestätigt', payment_status = 'bezahlt', payment_intent = ? WHERE id = ?").bind(String(obj.payment_intent || ""), orderId).run();
+    await sendConfirmation(env, orderId);
+  } else if (evt.type === "checkout.session.completed" && obj.payment_status !== "paid") {
+    await db.prepare("UPDATE bookings SET payment_intent = ?, payment_status = 'wird geprüft' WHERE id = ?").bind(String(obj.payment_intent || ""), orderId).run(); // z. B. SEPA: Zahlung noch unterwegs
+  } else if ((evt.type === "checkout.session.expired" || evt.type === "checkout.session.async_payment_failed") && row.status === "zahlung offen") {
+    await db.batch([
+      db.prepare("DELETE FROM tickets WHERE booking_id = ?").bind(orderId),
+      db.prepare("UPDATE bookings SET status = 'storniert', cancel_note = 'Zahlung nicht abgeschlossen' WHERE id = ?").bind(orderId)
+    ]);
+  }
 }

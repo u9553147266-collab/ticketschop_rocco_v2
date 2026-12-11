@@ -143,6 +143,7 @@ export function parseEventRow(row: any, sold = 0) {
   })();
   return {
     id: row.id as string,
+    groupId: (row.group_id || "") as string,
     title: row.title as string,
     subtitle: (row.subtitle || "") as string,
     description: (row.description || "") as string,
@@ -160,4 +161,4 @@ export function parseEventRow(row: any, sold = 0) {
 }
 
 export const EVENT_COLUMNS =
-  "id, title, subtitle, description, category, event_date AS date, venue, scope, price, active, design_json, seatmap_json";
+  "id, title, subtitle, description, category, event_date AS date, venue, scope, price, active, design_json, seatmap_json, group_id";
