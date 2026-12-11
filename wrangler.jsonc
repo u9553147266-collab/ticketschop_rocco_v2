@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ticketshop-rocco",
+  "main": "./src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "paradis_db",
+      "database_name": "paradies-db",
+      "database_id": "ff4a126c-076b-480f-97c9-306e13f3b940",
+      "migrations_dir": "./migrations"
+    }
+  ]
+}

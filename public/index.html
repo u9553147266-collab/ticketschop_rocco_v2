@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ticketshop</title>
+  <meta name="theme-color" content="#101a35" />
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#/" aria-label="Zur Startseite">
+        <span class="logo" id="brandIcon">🎟️</span>
+        <span id="brandName">Ticketshop</span>
+      </a>
+      <nav class="nav" aria-label="Hauptnavigation">
+        <button class="nav-btn" data-act="go" data-v="konto">Meine Buchungen</button>
+        <button class="nav-btn" id="authBtn" data-act="auth-btn">Anmelden</button>
+        <button class="cart-btn" data-act="open-cart">Warenkorb <span class="cart-count" id="cartCount">0</span></button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- Startseite -->
+    <section id="view-shop" class="view">
+      <div class="wrap">
+        <div class="hero">
+          <span class="pill" id="heroPill"></span>
+          <div class="eyebrow" id="heroEyebrow"></div>
+          <h1 id="heroTitle"></h1>
+          <p id="heroText"></p>
+          <div class="hero-actions">
+            <button class="btn primary lg" data-act="scroll-events">Events entdecken</button>
+            <button class="btn ghost lg" data-act="go" data-v="konto">Meine Buchungen</button>
+          </div>
+          <span class="hero-wm" id="heroWm" aria-hidden="true"></span>
+        </div>
+
+        <div id="noticeBox" class="notice" hidden></div>
+
+        <div class="sectionhead" id="eventsSection">
+          <div><h2>Kommende Events</h2><p>Wähle ein Event und sichere dir deinen Platz.</p></div>
+          <div class="filters" id="filters"></div>
+        </div>
+        <div id="eventsGrid" class="grid"></div>
+      </div>
+    </section>
+
+    <!-- Meine Buchungen -->
+    <section id="view-konto" class="view" hidden>
+      <div class="wrap narrow" id="kontoRoot"></div>
+    </section>
+
+    <!-- Adminbereich -->
+    <section id="view-admin" class="view" hidden>
+      <div class="wrap" id="adminRoot"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div id="footerLine"></div>
+    <div class="footer-links" id="footerLinks"></div>
+  </footer>
+
+  <!-- Sitzplatzwahl -->
+  <div class="modal" id="seatModal" role="dialog" aria-modal="true" aria-labelledby="seatTitle">
+    <div class="dialog wide">
+      <div class="dialog-head">
+        <div><h2 id="seatTitle">Plätze wählen</h2><div class="muted" id="seatSub"></div></div>
+        <button class="close" data-act="close-modal" data-v="seatModal" aria-label="Schließen">×</button>
+      </div>
+      <div id="seatBody"></div>
+    </div>
+  </div>
+
+  <!-- Warenkorb -->
+  <div class="modal" id="cartModal" role="dialog" aria-modal="true" aria-labelledby="cartTitle">
+    <div class="dialog">
+      <div class="dialog-head">
+        <h2 id="cartTitle">Dein Warenkorb</h2>
+        <button class="close" data-act="close-modal" data-v="cartModal" aria-label="Schließen">×</button>
+      </div>
+      <div id="cartBody"></div>
+    </div>
+  </div>
+
+  <!-- Anmeldung -->
+  <div class="modal" id="loginModal" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+    <div class="dialog narrow-dialog">
+      <div class="dialog-head">
+        <h2 id="loginTitle">Anmelden</h2>
+        <button class="close" data-act="close-modal" data-v="loginModal" aria-label="Schließen">×</button>
+      </div>
+      <div id="loginBody"></div>
+    </div>
+  </div>
+
+  <!-- Bestätigungsdialog -->
+  <div class="modal" id="confirmModal" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="dialog narrow-dialog">
+      <h2 id="confirmTitle"></h2>
+      <p class="muted" id="confirmText"></p>
+      <div class="row-end">
+        <button class="btn secondary" data-act="confirm-no">Abbrechen</button>
+        <button class="btn primary" id="confirmOk" data-act="confirm-yes">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/js/core.js"></script>
+  <script src="/js/cards.js"></script>
+  <script src="/js/shop.js"></script>
+  <script src="/js/account.js"></script>
+  <script src="/js/admin.js"></script>
+  <script src="/js/main.js"></script>
+</body>
+</html>
