@@ -2,7 +2,7 @@
 // Es ist keine manuelle Migration nötig. Jede Stufe läuft nur einmal (Tabelle "meta").
 import { seatId } from "./model.ts";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 let ready: Promise<void> | null = null;
 
 export function ensureSchema(db: D1Database): Promise<void> {
@@ -41,7 +41,15 @@ async function migrate(db: D1Database) {
   await tolerant(db, "ALTER TABLE events ADD COLUMN design_json TEXT NOT NULL DEFAULT '{}'");
   await tolerant(db, "ALTER TABLE events ADD COLUMN seatmap_json TEXT NOT NULL DEFAULT '{}'");
 
+  await tolerant(db, "ALTER TABLE events ADD COLUMN group_id TEXT NOT NULL DEFAULT ''");
+  await tolerant(db, "ALTER TABLE bookings ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''");
+  await tolerant(db, "ALTER TABLE bookings ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unbekannt'");
+  await tolerant(db, "ALTER TABLE bookings ADD COLUMN stripe_session TEXT NOT NULL DEFAULT ''");
+  await tolerant(db, "ALTER TABLE bookings ADD COLUMN payment_intent TEXT NOT NULL DEFAULT ''");
+  await tolerant(db, "ALTER TABLE bookings ADD COLUMN cancel_note TEXT NOT NULL DEFAULT ''");
+
   const tables = [
+    "CREATE TABLE IF NOT EXISTS event_groups (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')))",
     // Jedes Ticket = eine Zeile. UNIQUE verhindert Doppelbuchungen auch bei gleichzeitigen Käufen.
     "CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, booking_id TEXT NOT NULL, event_id TEXT NOT NULL, block TEXT NOT NULL, seat TEXT NOT NULL, price REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE (event_id, block, seat))",
     "CREATE INDEX IF NOT EXISTS idx_tickets_booking ON tickets (booking_id)",
@@ -131,11 +139,10 @@ const DEMO_EVENTS = [
       sideA: { name: "", icon: "🔴" }, sideB: { name: "", icon: "⚪" }, badge: "Live", imageId: "", overlay: 45
     },
     seatmap: {
-      mode: "seats", areaLabel: "BÜHNE", areaPos: "top",
+      mode: "ga", areaLabel: "BÜHNE", areaPos: "top",
       blocks: [
-        { code: "V", name: "VIP", mult: 1.5, rows: 3, cols: 10, capacity: 30 },
-        { code: "P", name: "Parkett", mult: 1.0, rows: 8, cols: 12, capacity: 96 },
-        { code: "R", name: "Rang", mult: 0.8, rows: 5, cols: 14, capacity: 70 }
+        { code: "S", name: "Stehplatz", mult: 1.0, rows: 1, cols: 1, capacity: 200 },
+        { code: "V", name: "VIP", mult: 1.6, rows: 1, cols: 1, capacity: 30 }
       ]
     }
   },

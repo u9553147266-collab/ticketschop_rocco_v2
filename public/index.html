@@ -102,6 +102,11 @@
     <div class="dialog narrow-dialog">
       <h2 id="confirmTitle"></h2>
       <p class="muted" id="confirmText"></p>
+      <div class="field" id="confirmInputWrap" hidden style="margin-top:14px"><label for="confirmInput" id="confirmInputLabel"></label><input id="confirmInput" /></div>
+      <div id="confirmReasonWrap" hidden style="margin-top:14px">
+        <div class="field"><label for="confirmReason">Hinweis an den Kunden (optional)</label><textarea id="confirmReason" maxlength="300" placeholder="z. B. Grund der Stornierung"></textarea></div>
+        <label class="check"><input type="checkbox" id="confirmNotify" checked /><span>Kunden per E-Mail informieren</span></label>
+      </div>
       <div class="row-end">
         <button class="btn secondary" data-act="confirm-no">Abbrechen</button>
         <button class="btn primary" id="confirmOk" data-act="confirm-yes">OK</button>

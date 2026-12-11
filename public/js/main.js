@@ -4,6 +4,6 @@
   PT.updateCartBadge();
   PT.renderAuthNav();
   PT.route();
-  PT.loadShop();
+  PT.loadShop().then(() => PT.handlePaymentReturn());
   PT.restoreSession();
 })();
