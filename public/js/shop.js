@@ -35,6 +35,8 @@
       const data = await PT.api("init");
       PT.state.settings = data.settings || {};
       PT.state.events = data.events || [];
+      PT.state.groups = data.groups || [];
+      PT.state.payment = data.payment || { cash: true, online: false };
       const first = !PT.state.loaded;
       PT.state.loaded = true;
       PT.applySettings();
@@ -58,8 +60,12 @@
       ? cats.map((c) => `<button class="filter ${c === filter ? "active" : ""}" data-act="filter" data-v="${esc(c)}">${esc(c)}</button>`).join("")
       : "";
     const list = evs.filter((e) => filter === "Alle" || e.category === filter);
+    const groups = (PT.state.groups || []).filter((g) => list.some((e) => e.groupId === g.id));
+    const ungrouped = list.filter((e) => !groups.some((g) => g.id === e.groupId));
+    const head = (t, d) => `<div class="group-head"><h3>${esc(t)}</h3>${d ? `<p>${esc(d)}</p>` : ""}</div>`;
     $("#eventsGrid").innerHTML = list.length
-      ? list.map((e) => PT.cardHTML(e)).join("")
+      ? groups.map((g) => head(g.name, g.description) + list.filter((e) => e.groupId === g.id).map((e) => PT.cardHTML(e)).join("")).join("")
+        + (groups.length && ungrouped.length ? head("Einzelevents") : "") + ungrouped.map((e) => PT.cardHTML(e)).join("")
       : `<div class="empty" style="grid-column:1/-1"><span class="big">🎫</span>Aktuell sind keine Events vorhanden. Schau bald wieder vorbei!</div>`;
   };
   PT.renderers.shop = () => PT.renderShop();
@@ -175,6 +181,7 @@
       root.innerHTML = `<div class="success"><span class="big">🎉</span><h3>Buchung bestätigt!</h3>
         <p class="muted">Deine Buchungsnummer: <b style="color:var(--ink)">${esc(o.orderId)}</b></p>
         <p style="margin-top:10px">${o.ticketCount} ${o.ticketCount === 1 ? "Ticket" : "Tickets"} · ${fmtEur(o.total)}</p>
+        ${o.payment === "bar" ? `<div class="alert info" style="margin-top:12px;text-align:left"><b>Bitte zahle ${fmtEur(o.total)} bar an der Kasse.</b> Deine Plätze sind bis dahin für dich reserviert.</div>` : ""}
         <p class="muted" style="margin-top:10px">${o.mailStatus === "gesendet" ? `Die Bestätigung wurde an ${esc(o.email)} gesendet.` : "Die Bestätigungs-E-Mail konnte nicht gesendet werden – deine Tickets findest du aber unter „Meine Buchungen“."}</p>
         <div class="row-end" style="justify-content:center">
           ${PT.state.session ? `<button class="btn primary" data-act="to-konto">Meine Tickets ansehen</button>` : `<button class="btn primary" data-act="login-after-order">Anmelden & Tickets ansehen</button>`}
@@ -209,13 +216,22 @@
          <div class="field"><label for="buyEmail">E-Mail-Adresse</label><input id="buyEmail" type="email" autocomplete="email" placeholder="name@beispiel.de" /></div></div>
          <p class="muted" style="font-size:.84rem;margin:-4px 0 10px">Tipp: <a href="#" data-act="open-login" style="color:var(--accent);font-weight:700">Melde dich an</a>, um deine Tickets jederzeit unter „Meine Buchungen“ zu sehen.</p>`;
     const priv = PT.state.settings.privacyUrl;
+    const total = cartTotal(), pay = PT.state.payment || {};
+    const opts = [];
+    if (total > 0 && pay.online) opts.push({ id: "online", ic: "💳", t: "Online bezahlen", d: "Karte, PayPal, SEPA-Lastschrift, Klarna, Apple Pay, Google Pay u. a." });
+    if (total > 0 && pay.cash) opts.push({ id: "bar", ic: "💶", t: "Bar an der Kasse zahlen", d: "Deine Plätze werden reserviert, bezahlt wird bei Abholung." });
+    if (!opts.find((o) => o.id === PT.payChoice)) PT.payChoice = opts[0]?.id || "";
+    const payHTML = total === 0 ? "" : opts.length
+      ? `<h3 style="margin:14px 0 12px;font-size:1.05rem">Zahlungsart</h3><div class="paytiles">${opts.map((o) => `<button type="button" class="paytile ${o.id === PT.payChoice ? "on" : ""}" data-act="pay-choice" data-v="${o.id}"><span class="ic">${o.ic}</span><span><b>${o.t}</b><small>${o.d}</small></span></button>`).join("")}</div>`
+      : `<div class="alert err">Aktuell ist keine Zahlungsart aktiviert. Bitte kontaktiere den Veranstalter.</div>`;
     root.innerHTML = `${msg ? `<div class="alert err">${esc(msg)}</div>` : ""}${lines}
       <div class="total-line"><span>Gesamt</span><span>${fmtEur(cartTotal())}</span></div>
-      <h3 style="margin:14px 0 12px;font-size:1.05rem">Deine Daten</h3>${who}
+      <h3 style="margin:14px 0 12px;font-size:1.05rem">Deine Daten</h3>${who}${payHTML}
       <label class="check"><input id="buyPrivacy" type="checkbox" /><span>Ich stimme der Verarbeitung meiner Daten zur Abwicklung der Buchung zu${priv ? ` (<a href="${esc(priv)}" target="_blank" rel="noopener">Datenschutz</a>)` : ""}.</span></label>
-      <button class="btn primary block lg" id="buyBtn" data-act="submit-order">Verbindlich buchen</button>
-      <p class="muted" style="font-size:.78rem;margin-top:10px;text-align:center">Es wird keine Zahlung abgewickelt – die Bestätigung kommt per E-Mail.</p>`;
+      <button class="btn primary block lg" id="buyBtn" data-act="submit-order" ${total > 0 && !opts.length ? "disabled" : ""}>${buyLabel()}</button>`;
   };
+
+  const buyLabel = () => (cartTotal() === 0 ? "Kostenlos buchen" : PT.payChoice === "online" ? "Weiter zur Zahlung" : "Verbindlich reservieren");
 
   async function submitOrder() {
     const name = $("#buyName").value.trim();
@@ -227,8 +243,9 @@
     btn.disabled = true; btn.textContent = "Wird gebucht …";
     try {
       const items = PT.state.cart.map((i) => i.seat ? { eventId: i.eventId, block: i.block, seat: i.seat } : { eventId: i.eventId, block: i.block, qty: i.qty });
-      const res = await PT.api("book", { method: "POST", auth: PT.state.session ? "user" : "", body: { customerName: name, customerEmail: email, items } });
+      const res = await PT.api("book", { method: "POST", auth: PT.state.session ? "user" : "", body: { customerName: name, customerEmail: email, items, payment: PT.payChoice } });
       PT.state.cart = []; PT.saveCart();
+      if (res.checkoutUrl) { btn.textContent = "Weiterleitung zur Zahlung …"; location.href = res.checkoutUrl; return; }
       PT.lastOrder = res;
       if (PT.state.session && !PT.state.session.name) { PT.state.session.name = name; PT.LS.set("pt_session", PT.state.session); }
       PT.lastEmail = email;
@@ -244,6 +261,34 @@
       PT.renderCart(err.message);
     }
   }
+
+  /* ---------- Rückkehr von der Online-Zahlung (?paid=… / ?payfail=…) ---------- */
+  PT.handlePaymentReturn = async () => {
+    const q = new URLSearchParams(location.search);
+    const id = q.get("paid"), fail = q.get("payfail");
+    if (!id && !fail) return;
+    history.replaceState(null, "", location.pathname + "#/");
+    const root = $("#cartBody");
+    PT.lastOrder = null;
+    PT.openModal("cartModal");
+    if (fail) {
+      root.innerHTML = `<div class="success"><span class="big">↩️</span><h3>Zahlung abgebrochen</h3><p class="muted">Es wurde nichts abgebucht. Deine Plätze bleiben noch etwa 30 Minuten reserviert – danach werden sie wieder freigegeben.</p><div class="row-end" style="justify-content:center"><button class="btn secondary" data-act="close-modal" data-v="cartModal">Schließen</button></div></div>`;
+      return;
+    }
+    root.innerHTML = `<div class="success"><span class="big">⏳</span><h3>Zahlung wird bestätigt …</h3><p class="muted">Einen Moment bitte.</p></div>`;
+    let st = null;
+    for (let i = 0; i < 12; i++) {
+      try { st = await PT.api("order-status", { query: "&id=" + encodeURIComponent(id) }); } catch {}
+      if (st && st.status === "bestätigt") break;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    const ok = st && st.status === "bestätigt";
+    root.innerHTML = `<div class="success"><span class="big">${ok ? "🎉" : "⏳"}</span><h3>${ok ? "Zahlung erfolgreich!" : "Zahlung wird noch geprüft"}</h3>
+      <p class="muted">Buchungsnummer: <b style="color:var(--ink)">${esc(id)}</b></p>
+      <p class="muted" style="margin-top:10px">${ok ? "Deine Bestätigung ist per E-Mail unterwegs." : "Bei Methoden wie SEPA kann die Bestätigung etwas dauern. Du erhältst sie per E-Mail."}</p>
+      <div class="row-end" style="justify-content:center">${PT.state.session ? `<button class="btn primary" data-act="to-konto">Meine Tickets ansehen</button>` : `<button class="btn primary" data-act="login-after-order">Anmelden & Tickets ansehen</button>`}<button class="btn secondary" data-act="close-modal" data-v="cartModal">Schließen</button></div></div>`;
+    PT.loadShop(true);
+  };
 
   /* ---------- Aktionen ---------- */
   Object.assign(PT.actions, {
@@ -274,6 +319,7 @@
     "open-cart": () => { PT.lastOrder = null; PT.renderCart(); PT.openModal("cartModal"); },
     "remove-cart": (d) => { PT.state.cart.splice(Number(d.i), 1); PT.saveCart(); PT.renderCart(); },
     "submit-order": submitOrder,
+    "pay-choice": (d) => { PT.payChoice = d.v; PT.$$(".paytile").forEach((t) => t.classList.toggle("on", t.dataset.v === d.v)); $("#buyBtn").textContent = buyLabel(); },
     "to-konto": () => { PT.closeModal("cartModal"); PT.lastOrder = null; PT.go("konto"); }
   });
 })();

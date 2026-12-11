@@ -4,6 +4,7 @@ import { HttpError, clip, readJson, rid, round2 } from "./util.ts";
 import { requireSession } from "./auth.ts";
 import { EVENT_COLUMNS, isValidSeat, normalizeDesign, normalizeSeatmap, parseEventRow } from "./model.ts";
 import { getSettings, saveSettings } from "./settings.ts";
+import { BOOKING_COLUMNS, cancelBooking, deleteBookings, excludeFromEvent } from "./cancel.ts";
 
 export function parseBookingRow(row: any) {
   let items: any[] = [];
@@ -17,6 +18,9 @@ export function parseBookingRow(row: any) {
     total: Number(row.total || 0),
     status: row.status as string,
     mailStatus: row.mail_status as string,
+    paymentMethod: (row.payment_method || "") as string,
+    paymentStatus: (row.payment_status || "") as string,
+    cancelNote: (row.cancel_note || "") as string,
     createdAt: row.created_at as string
   };
 }
@@ -38,7 +42,7 @@ export async function handleAdmin(env: Env, request: Request, action: string) {
       const sold = await soldCounts(db);
       const evRes = await db.prepare(`SELECT ${EVENT_COLUMNS} FROM events ORDER BY event_date ASC`).all();
       const events = ((evRes.results || []) as any[]).map((r) => parseEventRow(r, sold[r.id] || 0));
-      const bkRes = await db.prepare("SELECT id, customer_name, customer_email, items_json, ticket_count, total, status, mail_status, created_at FROM bookings ORDER BY created_at DESC LIMIT 1000").all();
+      const bkRes = await db.prepare(`SELECT ${BOOKING_COLUMNS} FROM bookings ORDER BY created_at DESC LIMIT 1000`).all();
       const bookings = ((bkRes.results || []) as any[]).map(parseBookingRow);
 
       const eventSummary: Record<string, any> = {};
@@ -68,7 +72,10 @@ export async function handleAdmin(env: Env, request: Request, action: string) {
         ok: true, events, bookings,
         eventSummary: Object.values(eventSummary).map((e: any) => ({ ...e, buyers: Object.values(e.buyers) })),
         customerSummary: Object.values(customerSummary),
-        settings: await getSettings(db)
+        groups: (await db.prepare("SELECT id, name, description FROM event_groups ORDER BY name").all()).results || [],
+        settings: await getSettings(db),
+        stripeReady: Boolean(env.STRIPE_SECRET_KEY),
+        webhookReady: Boolean(env.STRIPE_WEBHOOK_SECRET)
       };
     }
 
@@ -85,10 +92,15 @@ export async function handleAdmin(env: Env, request: Request, action: string) {
         const img = await db.prepare("SELECT 1 AS x FROM event_images WHERE id = ?").bind(design.imageId).first();
         if (!img) design.imageId = "";
       }
+      let groupId = clip(body.groupId, 40);
+      if (groupId) {
+        const g = await db.prepare("SELECT 1 AS x FROM event_groups WHERE id = ?").bind(groupId).first();
+        if (!g) groupId = "";
+      }
       const fields = [
         title, clip(body.subtitle, 160), clip(body.category, 30) || "Event", date.slice(0, 16), clip(body.venue, 120),
         clip(body.scope, 120), clip(body.description, 2000), round2(price), body.active ? 1 : 0,
-        JSON.stringify(design), JSON.stringify(seatmap)
+        JSON.stringify(design), JSON.stringify(seatmap), groupId
       ];
 
       if (body.id) {
@@ -100,7 +112,7 @@ export async function handleAdmin(env: Env, request: Request, action: string) {
         const orphan = ((tk.results || []) as any[]).filter((t) => !isValidSeat(seatmap, t.block, t.seat)).length;
         if (orphan) throw new HttpError(409, `Diese Sitzplan-Änderung würde ${orphan} bereits gebuchte(n) Platz/Plätze ungültig machen. Bitte storniere die Buchungen zuerst oder passe den Plan an.`);
         await db.prepare(
-          "UPDATE events SET title = ?, subtitle = ?, category = ?, event_date = ?, venue = ?, scope = ?, description = ?, price = ?, active = ?, design_json = ?, seatmap_json = ? WHERE id = ?"
+          "UPDATE events SET title = ?, subtitle = ?, category = ?, event_date = ?, venue = ?, scope = ?, description = ?, price = ?, active = ?, design_json = ?, seatmap_json = ?, group_id = ? WHERE id = ?"
         ).bind(...fields, id).run();
         await cleanupImages(db);
         return { ok: true, id };
@@ -108,7 +120,7 @@ export async function handleAdmin(env: Env, request: Request, action: string) {
 
       const id = rid("evt-", 8).toLowerCase();
       await db.prepare(
-        "INSERT INTO events (title, subtitle, category, event_date, venue, scope, description, price, active, design_json, seatmap_json, id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO events (title, subtitle, category, event_date, venue, scope, description, price, active, design_json, seatmap_json, group_id, id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
       ).bind(...fields, id).run();
       return { ok: true, id };
     }
@@ -122,7 +134,7 @@ export async function handleAdmin(env: Env, request: Request, action: string) {
       const id = String(body.id || "");
       const c: any = await db.prepare("SELECT COUNT(*) AS c FROM tickets WHERE event_id = ?").bind(id).first();
       if (Number(c?.c) > 0) {
-        throw new HttpError(409, `Dieses Event hat ${c.c} gebuchte Tickets. Bitte deaktiviere es oder storniere zuerst die Buchungen.`);
+        throw new HttpError(409, `Dieses Event hat ${c.c} gebuchte Tickets. Nutze „Event absagen“ (benachrichtigt alle Kunden) oder deaktiviere es.`);
       }
       await db.prepare("DELETE FROM events WHERE id = ?").bind(id).run();
       await cleanupImages(db);
@@ -130,13 +142,53 @@ export async function handleAdmin(env: Env, request: Request, action: string) {
     }
 
     case "admin-cancel-booking": {
+      const r = await cancelBooking(env, String(body.id || ""), "admin", clip(body.reason, 300), body.notify !== false);
+      return { ok: true, ...r };
+    }
+
+    case "admin-mark-paid": {
+      await db.prepare("UPDATE bookings SET payment_status = 'bezahlt' WHERE id = ? AND status != 'storniert'").bind(String(body.id || "")).run();
+      return { ok: true };
+    }
+
+    case "admin-exclude": {
+      const r = await excludeFromEvent(env, String(body.eventId || ""), clip(body.email, 254).toLowerCase(), clip(body.reason, 300), body.notify !== false);
+      return { ok: true, ...r };
+    }
+
+    case "admin-cancel-event": {
+      const id = String(body.eventId || "");
+      const res = await db.prepare("SELECT DISTINCT lower(b.customer_email) AS email FROM bookings b JOIN tickets t ON t.booking_id = b.id WHERE t.event_id = ?").bind(id).all();
+      await db.prepare("UPDATE events SET active = 0 WHERE id = ?").bind(id).run();
+      let n = 0;
+      for (const r of (res.results || []) as any[]) { await excludeFromEvent(env, id, r.email, clip(body.reason, 300), true); n++; }
+      return { ok: true, customers: n };
+    }
+
+    case "admin-delete-booking": {
+      return { ok: true, ...(await deleteBookings(env, [String(body.id || "")], clip(body.reason, 300), body.notify !== false)) };
+    }
+
+    case "admin-delete-customer": {
+      const email = clip(body.email, 254).toLowerCase();
+      const res = await db.prepare("SELECT id FROM bookings WHERE lower(customer_email) = ?").bind(email).all();
+      const ids = ((res.results || []) as any[]).map((r) => r.id);
+      if (!ids.length) throw new HttpError(404, "Keine Daten zu dieser E-Mail gefunden.");
+      return { ok: true, ...(await deleteBookings(env, ids, clip(body.reason, 300), body.notify !== false)) };
+    }
+
+    case "admin-save-group": {
+      const name = clip(body.name, 80);
+      if (!name) throw new HttpError(400, "Bitte gib einen Gruppennamen an.");
+      const id = body.id ? String(body.id) : rid("grp-", 6).toLowerCase();
+      await db.prepare("INSERT INTO event_groups (id, name, description) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description")
+        .bind(id, name, clip(body.description, 300)).run();
+      return { ok: true, id };
+    }
+
+    case "admin-delete-group": {
       const id = String(body.id || "");
-      const row: any = await db.prepare("SELECT status FROM bookings WHERE id = ?").bind(id).first();
-      if (!row) throw new HttpError(404, "Buchung nicht gefunden.");
-      await db.batch([
-        db.prepare("UPDATE bookings SET status = 'storniert' WHERE id = ?").bind(id),
-        db.prepare("DELETE FROM tickets WHERE booking_id = ?").bind(id)
-      ]);
+      await db.batch([db.prepare("UPDATE events SET group_id = '' WHERE group_id = ?").bind(id), db.prepare("DELETE FROM event_groups WHERE id = ?").bind(id)]);
       return { ok: true };
     }
 

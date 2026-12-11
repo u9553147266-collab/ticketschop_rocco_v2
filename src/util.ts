@@ -6,6 +6,8 @@ export interface Env {
   ADMIN_PASSWORD?: string;
   RESEND_API_KEY?: string;
   NOREPLY_FROM?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
 }
 
 export class HttpError extends Error {
@@ -83,3 +85,10 @@ export async function readJson(request: Request): Promise<any> {
     throw new HttpError(400, "Ungültige Anfrage.");
   }
 }
+
+/** Aktuelle Zeit in Deutschland als Millisekunden (naive Ortszeit wie bei Event-Terminen, beide als UTC gelesen) */
+export function berlinNowMs(): number {
+  const s = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Berlin" }).replace(" ", "T");
+  return Date.parse(s + "Z");
+}
+export const eventMs = (date: string): number => Date.parse(String(date).slice(0, 16) + ":00Z");

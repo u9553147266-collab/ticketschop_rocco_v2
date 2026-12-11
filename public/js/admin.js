@@ -24,9 +24,17 @@
     A.loading = true; PT.renderAdmin();
     try {
       A.data = await PT.api("admin-dashboard", { method: "POST", auth: "admin" });
-      A.settings = PT.clone(A.data.settings);
+      A.settings = prepSettings(A.data.settings);
     } catch (err) { PT.toast(err.message); }
     A.loading = false; PT.renderAdmin();
+  }
+  const PM_LABELS = { card: "Karte (inkl. Apple Pay & Google Pay)", paypal: "PayPal", sepa_debit: "SEPA-Lastschrift", klarna: "Klarna (Rechnung / Raten)", link: "Link (Stripe)", ideal: "iDEAL", bancontact: "Bancontact", eps: "EPS", p24: "Przelewy24", twint: "TWINT", amazon_pay: "Amazon Pay", revolut_pay: "Revolut Pay" };
+  function prepSettings(s) {
+    const x = PT.clone(s), list = x.payMethods === "auto" ? [] : String(x.payMethods).split(",");
+    x.payCashEnabled = x.payCashEnabled === "1"; x.payOnlineEnabled = x.payOnlineEnabled === "1"; x.cancelEnabled = x.cancelEnabled === "1";
+    x.cancelHours = Number(x.cancelHours) || 0; x.payAuto = x.payMethods === "auto";
+    x.pm = Object.fromEntries(Object.keys(PM_LABELS).map((k) => [k, list.includes(k)]));
+    return x;
   }
   const call = async (action, body) => PT.api(action, { method: "POST", auth: "admin", body });
 
@@ -82,20 +90,24 @@
   function tabEvents(m) {
     if (A.draft) return renderEditor(m);
     m.innerHTML = `<div class="toolbar"><h3>Events</h3><button class="btn primary" data-act="ev-new">+ Neues Event</button></div>
+      <div class="panel" style="margin-bottom:20px"><div class="toolbar" style="margin-bottom:6px"><b>Gruppen</b><button class="btn secondary sm" data-act="grp-new">+ Gruppe</button></div>
+        <p class="note" style="margin-bottom:6px">Fasse Termine zusammen (Saison, Reihe, Festival). Events ohne Gruppe erscheinen als Einzelevents.</p>
+        ${A.data.groups.map((g) => `<div class="group-row"><div><b>${esc(g.name)}</b> <span class="note">· ${A.data.events.filter((e) => e.groupId === g.id).length} Events</span>${g.description ? `<div class="note">${esc(g.description)}</div>` : ""}</div>
+          <div style="display:flex;gap:6px"><button class="btn secondary sm" data-act="grp-edit" data-id="${esc(g.id)}">Umbenennen</button><button class="btn danger sm" data-act="grp-del" data-id="${esc(g.id)}">Löschen</button></div></div>`).join("") || `<p class="muted">Noch keine Gruppen – alle Events sind Einzelevents.</p>`}</div>
       <div class="grid">${A.data.events.map((e) => `<div class="admin-ev">${PT.cardHTML(e, { preview: true })}
         <div class="admin-ev-actions">
           <button class="btn secondary sm" data-act="ev-edit" data-id="${esc(e.id)}">✏️ Bearbeiten</button>
           <button class="btn secondary sm" data-act="ev-toggle" data-id="${esc(e.id)}" data-active="${e.active ? 0 : 1}">${e.active ? "⏸ Pausieren" : "▶ Freigeben"}</button>
           <button class="btn secondary sm" data-act="ev-dup" data-id="${esc(e.id)}">⧉ Duplizieren</button>
-          <button class="btn danger sm" data-act="ev-del" data-id="${esc(e.id)}">Löschen</button></div></div>`).join("") ||
+          ${e.sold ? `<button class="btn danger sm" data-act="ev-cancel" data-id="${esc(e.id)}">Event absagen</button>` : `<button class="btn danger sm" data-act="ev-del" data-id="${esc(e.id)}">Löschen</button>`}</div></div>`).join("") ||
         `<div class="empty" style="grid-column:1/-1"><span class="big">🎟️</span>Noch keine Events. Lege dein erstes Event an!</div>`}</div>`;
   }
 
   /* ---------- Events: Editor + Kartendesigner ---------- */
   const newDraft = () => ({
-    title: "", subtitle: "", category: "Konzert", date: "", venue: "", scope: "", description: "", price: 25, active: false,
+    title: "", subtitle: "", category: "Konzert", date: "", venue: "", scope: "", description: "", price: 25, active: false, groupId: "",
     design: { layout: "headline", palette: { from: PT.PALETTES[0].from, to: PT.PALETTES[0].to, accent: PT.PALETTES[0].accent }, icon: "🎤", sideA: { name: "", icon: "🔴" }, sideB: { name: "", icon: "⚪" }, badge: "", imageId: "", overlay: 45 },
-    seatmap: normPreset(PT.SEATMAP_PRESETS.stage)
+    seatmap: normPreset(PT.SEATMAP_PRESETS.ga), groupId: ""
   });
   function normPreset(p) {
     return { mode: p.mode, areaLabel: p.areaLabel, areaPos: p.areaPos, blocks: p.blocks.map((b) => ({ code: b.code, name: b.name, mult: b.mult, rows: b.rows || 5, cols: b.cols || 6, capacity: b.capacity || 50 })) };
@@ -127,6 +139,7 @@
             <div class="field"><label>Ort</label><input data-bind="venue" maxlength="120" placeholder="z. B. Stadthalle" /></div>
             <div class="field"><label>Basispreis (€)</label><input type="number" min="0" step="0.5" data-type="number" data-bind="price" /><small>Der Bereichs-Faktor (unten) wird darauf angewendet.</small></div>
           </div>
+          <div class="field"><label>Gruppe (optional)</label><select data-bind="groupId"><option value="">– Einzelevent (keine Gruppe) –</option>${A.data.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("")}</select><small>Gruppen legst du oben im Tab „Events“ an, z. B. „Saison 2026/27“ oder „Workshop-Reihe“.</small></div>
           <div class="field"><label>Zusatzinfo (optional)</label><input data-bind="scope" maxlength="120" placeholder="z. B. Einlass ab 18:30 Uhr" /></div>
           <label class="check"><input type="checkbox" data-bind="active" /><span><b style="color:var(--ink)">Vorverkauf geöffnet</b> – Kunden können sofort buchen.</span></label></div>
 
@@ -161,9 +174,10 @@
 
         <div class="panel"><h4>3 · Sitzplan & Preise</h4>
           <div class="label" style="margin-bottom:8px">Vorlage wählen</div>
-          <div class="presets">${Object.entries(PT.SEATMAP_PRESETS).map(([k, p]) => `<button type="button" class="btn secondary sm" data-act="ed-preset" data-k="${k}">${p.label}</button>`).join("")}</div>
+          <div class="presets">${Object.entries(PT.SEATMAP_PRESETS).sort((x, y) => (y[1].mode === "ga") - (x[1].mode === "ga")).map(([k, p]) => `<button type="button" class="btn secondary sm" data-act="ed-preset" data-k="${k}">${p.label}</button>`).join("")}</div>
+          <p class="note" style="margin:-6px 0 12px">Ohne Platzwahl (Stehplätze, Workshops): Kunden wählen nur die Anzahl. Mit Platzwahl (Stadion, Saal): Kunden suchen sich konkrete Sitze aus.</p>
           <div class="form-grid three">
-            <div class="field"><label>Art</label><select data-bind="seatmap.mode"><option value="seats">Nummerierte Sitzplätze</option><option value="ga">Kontingent / Stehplätze</option></select></div>
+            <div class="field"><label>Art</label><select data-bind="seatmap.mode"><option value="ga">Ohne Platzwahl (Kontingent)</option><option value="seats">Mit Sitzplatzwahl</option></select></div>
             <div class="field"><label>Beschriftung der Fläche</label><input data-bind="seatmap.areaLabel" maxlength="40" placeholder="z. B. BÜHNE" /></div>
             <div class="field"><label>Position der Fläche</label><select data-bind="seatmap.areaPos"><option value="top">Oben</option><option value="center">In der Mitte</option></select></div>
           </div>
@@ -266,12 +280,13 @@
   /* ---------- Buchungen ---------- */
   function bookingsTable(list, withActions) {
     if (!list.length) return `<div class="empty">Keine Buchungen gefunden.</div>`;
-    return `<div class="tbl-wrap"><table><thead><tr><th>Nr.</th><th>Kunde</th><th>Tickets</th><th>Summe</th><th>Status</th>${withActions ? "<th>Mail</th><th></th>" : ""}</tr></thead><tbody>
+    return `<div class="tbl-wrap"><table><thead><tr><th>Nr.</th><th>Kunde</th><th>Tickets</th><th>Summe</th><th>Status</th><th>Zahlung</th>${withActions ? "<th>Aktionen</th>" : ""}</tr></thead><tbody>
       ${list.map((b) => `<tr><td><b>${esc(b.id)}</b><div class="muted">${esc(PT.fmtCreated(b.createdAt))}</div></td>
         <td>${esc(b.customerName)}<div class="muted">${esc(b.customerEmail)}</div></td>
         <td>${PT.groupItems(b.items).map((g) => `<div><b>${esc(g.title)}</b> · ${g.items.map((i) => esc(i.seatLabel || PT.seatLabel(i.seat))).join(", ")}</div>`).join("")}</td>
-        <td>${fmtEur(b.total)}</td><td><span class="badge ${b.status === "storniert" ? "off" : ""}">${esc(b.status)}</span></td>
-        ${withActions ? `<td>${esc(b.mailStatus)}</td><td>${b.status === "storniert" ? "" : `<button class="btn danger sm" data-act="bk-cancel" data-id="${esc(b.id)}">Stornieren</button>`}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+        <td>${fmtEur(b.total)}</td><td><span class="badge ${b.status === "storniert" ? "off" : b.status === "zahlung offen" ? "warn" : ""}">${esc(b.status)}</span></td>
+        <td>${esc(({ bar: "Bar", online: "Online", kostenlos: "Kostenlos" })[b.paymentMethod] || "–")}<div><span class="badge ${b.paymentStatus === "bezahlt" ? "" : "warn"}">${esc(b.paymentStatus)}</span></div></td>
+        ${withActions ? `<td><div class="admin-ev-actions">${b.status !== "storniert" && b.paymentStatus !== "bezahlt" && b.status !== "zahlung offen" ? `<button class="btn secondary sm" data-act="bk-paid" data-id="${esc(b.id)}">Als bezahlt</button>` : ""}${b.status === "storniert" ? "" : `<button class="btn danger sm" data-act="bk-cancel" data-id="${esc(b.id)}">Stornieren</button>`}<button class="btn danger sm" data-act="bk-delete" data-id="${esc(b.id)}">Löschen</button></div></td>` : ""}</tr>`).join("")}</tbody></table></div>`;
   }
   const filteredBookings = () => {
     const q = A.filter.trim().toLowerCase();
@@ -285,8 +300,8 @@
   }
   function exportCsv() {
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const rows = [["Buchung", "Datum", "Name", "E-Mail", "Event", "Bereich", "Platz", "Preis", "Status"]];
-    for (const b of filteredBookings()) for (const i of b.items) rows.push([b.id, b.createdAt, b.customerName, b.customerEmail, i.eventTitle, i.blockName || i.block, i.seatLabel || PT.seatLabel(i.seat), String(i.price).replace(".", ","), b.status]);
+    const rows = [["Buchung", "Datum", "Name", "E-Mail", "Event", "Bereich", "Platz", "Preis", "Status", "Zahlung"]];
+    for (const b of filteredBookings()) for (const i of b.items) rows.push([b.id, b.createdAt, b.customerName, b.customerEmail, i.eventTitle, i.blockName || i.block, i.seatLabel || PT.seatLabel(i.seat), String(i.price).replace(".", ","), b.status, b.paymentMethod + "/" + b.paymentStatus]);
     const blob = new Blob(["\ufeff" + rows.map((r) => r.map(q).join(";")).join("\n")], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "buchungen.csv"; a.click(); URL.revokeObjectURL(a.href);
   }
@@ -296,9 +311,9 @@
     const d = A.data;
     m.innerHTML = `<h3 style="margin-bottom:12px">Wer hat welches Event gebucht?</h3>
       ${d.eventSummary.map((e) => `<div class="panel" style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><b>${esc(e.eventTitle)}</b><span><span class="badge">${e.totalTickets} Tickets</span> <b>${fmtEur(e.totalRevenue)}</b></span></div>
-        ${e.buyers.length ? `<div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>Kunde</th><th>E-Mail</th><th>Tickets</th><th>Betrag</th></tr></thead><tbody>${e.buyers.map((b) => `<tr><td>${esc(b.name)}</td><td>${esc(b.email)}</td><td><b>${b.count}×</b></td><td>${fmtEur(b.sum)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted" style="margin-top:8px">Noch keine Buchungen.</p>`}</div>`).join("") || `<div class="empty">Noch keine Daten.</div>`}
+        ${e.buyers.length ? `<div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>Kunde</th><th>E-Mail</th><th>Tickets</th><th>Betrag</th><th></th></tr></thead><tbody>${e.buyers.map((b) => `<tr><td>${esc(b.name)}</td><td>${esc(b.email)}</td><td><b>${b.count}×</b></td><td>${fmtEur(b.sum)}</td><td><button class="btn danger sm" data-act="exclude" data-event="${esc(e.eventId)}" data-email="${esc(b.email)}" data-title="${esc(e.eventTitle)}">Ausschließen</button></td></tr>`).join("")}</tbody></table></div>` : `<p class="muted" style="margin-top:8px">Noch keine Buchungen.</p>`}</div>`).join("") || `<div class="empty">Noch keine Daten.</div>`}
       <h3 style="margin:26px 0 12px">Kunden (${d.customerSummary.length})</h3>
-      ${d.customerSummary.length ? `<div class="tbl-wrap"><table><thead><tr><th>Kunde</th><th>E-Mail</th><th>Events</th><th>Tickets</th><th>Summe</th></tr></thead><tbody>${d.customerSummary.map((c) => `<tr><td><b>${esc(c.customerName)}</b></td><td>${esc(c.customerEmail)}</td><td>${Object.entries(c.eventsBreakdown).map(([n, k]) => `${esc(n)}: <b>${k}×</b>`).join("<br>")}</td><td><b>${c.totalTickets}</b></td><td>${fmtEur(c.totalRevenue)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Noch keine Kunden.</div>`}`;
+      ${d.customerSummary.length ? `<div class="tbl-wrap"><table><thead><tr><th>Kunde</th><th>E-Mail</th><th>Events</th><th>Tickets</th><th>Summe</th><th></th></tr></thead><tbody>${d.customerSummary.map((c) => `<tr><td><b>${esc(c.customerName)}</b></td><td>${esc(c.customerEmail)}</td><td>${Object.entries(c.eventsBreakdown).map(([n, k]) => `${esc(n)}: <b>${k}×</b>`).join("<br>")}</td><td><b>${c.totalTickets}</b></td><td>${fmtEur(c.totalRevenue)}</td><td><button class="btn danger sm" data-act="cust-del" data-email="${esc(c.customerEmail)}">Daten löschen</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Noch keine Kunden.</div>`}`;
   }
 
   /* ---------- Einstellungen ---------- */
@@ -316,14 +331,29 @@
         <div class="form-grid"><div class="field"><label>Footer-Text</label><input data-bind="footerText" maxlength="120" /></div>
           <div class="field"><label>Kontakt-E-Mail</label><input data-bind="contactEmail" maxlength="120" /></div>
           <div class="field"><label>Link Datenschutz</label><input data-bind="privacyUrl" maxlength="300" placeholder="https://…" /></div>
-          <div class="field"><label>Link Impressum</label><input data-bind="imprintUrl" maxlength="300" placeholder="https://…" /></div></div></div>`;
-    PT.syncInputs($("#setForm"), A.settings);
-    PT.bindInputs($("#setForm"), A.settings, () => {});
+          <div class="field"><label>Link Impressum</label><input data-bind="imprintUrl" maxlength="300" placeholder="https://…" /></div></div></div>
+      <div class="panel" id="payForm" style="margin-top:16px"><h4 style="margin-bottom:6px">Zahlung</h4>
+        <p class="note" style="margin-bottom:12px">Lege fest, wie deine Kunden bezahlen dürfen. Sind beide Wege aktiv, wählen sie an der Kasse selbst.</p>
+        <label class="check"><input type="checkbox" data-bind="payCashEnabled" /><span><b style="color:var(--ink)">Barzahlung an der Kasse erlauben</b> – Plätze werden reserviert, du markierst später „Als bezahlt“.</span></label>
+        <label class="check"><input type="checkbox" data-bind="payOnlineEnabled" /><span><b style="color:var(--ink)">Online-Zahlung erlauben</b> (über Stripe)</span></label>
+        <div id="payOnlineBox" style="margin-left:26px">
+          <label class="check"><input type="checkbox" data-bind="payAuto" /><span><b style="color:var(--ink)">Alle in Stripe aktivierten Methoden automatisch anbieten</b> (empfohlen)</span></label>
+          <div id="pmList" class="check-grid">${Object.entries(PM_LABELS).map(([k, l]) => `<label class="check" style="margin:2px 0"><input type="checkbox" data-bind="pm.${k}" /><span>${l}</span></label>`).join("")}</div>
+          <div class="alert ${A.data.stripeReady && A.data.webhookReady ? "ok" : "info"}" style="margin-top:12px;font-size:.84rem">
+            <b>Stripe-Anbindung:</b> Zugangsschlüssel ${A.data.stripeReady ? "✓ hinterlegt" : "✗ fehlt"} · Webhook-Geheimnis ${A.data.webhookReady ? "✓ hinterlegt" : "✗ fehlt"}<br>
+            Lege in Cloudflare die Secrets <span class="code">STRIPE_SECRET_KEY</span> und <span class="code">STRIPE_WEBHOOK_SECRET</span> an. In Stripe (Entwickler → Webhooks) trägst du als Endpunkt ein: <span class="code">${esc(location.origin)}/api/shop?action=stripe-webhook</span> mit den Ereignissen <span class="code">checkout.session.completed</span>, <span class="code">checkout.session.async_payment_succeeded</span>, <span class="code">checkout.session.async_payment_failed</span> und <span class="code">checkout.session.expired</span>. Welche Methoden Stripe wirklich anbietet, aktivierst du im Stripe-Dashboard unter Einstellungen → Zahlungsmethoden.</div>
+        </div></div>
+      <div class="panel" style="margin-top:16px" id="cancelForm"><h4 style="margin-bottom:6px">Stornierung durch Kunden</h4>
+        <label class="check"><input type="checkbox" data-bind="cancelEnabled" /><span><b style="color:var(--ink)">Kunden dürfen selbst stornieren</b> (Plätze werden frei, online bezahlte Beträge automatisch erstattet)</span></label>
+        <div class="field" style="max-width:320px"><label>Frist: bis wie viele Stunden vor Eventbeginn?</label><input type="number" min="0" max="720" data-type="number" data-bind="cancelHours" /><small>0 = bis zum Beginn des Events</small></div></div>`;
+    const upd = () => { $("#payOnlineBox").style.opacity = A.settings.payOnlineEnabled ? 1 : .45; $("#pmList").style.display = A.settings.payAuto ? "none" : ""; };
+    PT.syncInputs(m, A.settings); upd();
+    PT.bindInputs(m, A.settings, upd);
   }
 
   /* ---------- Aktionen ---------- */
   const evById = (id) => A.data.events.find((e) => e.id === id);
-  const toDraft = (e) => ({ id: e.id, title: e.title, subtitle: e.subtitle, category: e.category, date: e.date, venue: e.venue, scope: e.scope, description: e.description, price: e.price, active: e.active, design: PT.clone(PT.designOf(e)), seatmap: PT.clone(e.seatmap) });
+  const toDraft = (e) => ({ id: e.id, groupId: e.groupId || "", title: e.title, subtitle: e.subtitle, category: e.category, date: e.date, venue: e.venue, scope: e.scope, description: e.description, price: e.price, active: e.active, design: PT.clone(PT.designOf(e)), seatmap: PT.clone(e.seatmap) });
   Object.assign(PT.actions, {
     "admin-login": adminLogin,
     "admin-tab": (d) => { A.tab = d.v; A.draft = null; renderAdminKeep(); },
@@ -357,13 +387,37 @@
     },
     "ed-block-del": (d) => { A.draft.seatmap.blocks.splice(Number(d.i), 1); rerenderBlocks(); },
     "bk-cancel": async (d) => {
-      if (!(await PT.confirm({ title: "Buchung stornieren?", text: `${d.id} wird storniert, die Plätze werden wieder frei.`, ok: "Stornieren", danger: true }))) return;
-      await call("admin-cancel-booking", { id: d.id }); await Promise.all([loadAdmin(), PT.loadShop(true)]); PT.toast("Buchung storniert.");
+      const r = await PT.ask({ title: "Buchung stornieren?", text: `${d.id} wird storniert, die Plätze werden wieder frei, online Bezahltes wird erstattet.`, reason: true, ok: "Stornieren", danger: true });
+      if (!r) return; await call("admin-cancel-booking", { id: d.id, reason: r.reason, notify: r.notify }); await done("Buchung storniert.");
     },
     "bk-csv": exportCsv,
     "set-save": async () => {
-      const r = await call("admin-save-settings", { settings: A.settings });
-      PT.state.settings = r.settings; A.settings = PT.clone(r.settings); PT.applySettings(); PT.toast("Einstellungen gespeichert ✓");
+      const S = A.settings, list = Object.keys(S.pm).filter((k) => S.pm[k]);
+      const r = await call("admin-save-settings", { settings: { ...S, payMethods: S.payAuto || !list.length ? "auto" : list.join(",") } });
+      PT.state.settings = r.settings; A.settings = prepSettings(r.settings); A.data.settings = r.settings; PT.applySettings(); PT.loadShop(true); PT.toast("Einstellungen gespeichert ✓");
+    }
+  });
+  const done = async (msg) => { await Promise.all([loadAdmin(), PT.loadShop(true)]); PT.toast(msg); };
+  Object.assign(PT.actions, {
+    "grp-new": async () => { const r = await PT.ask({ title: "Neue Gruppe", input: { label: "Name der Gruppe", value: "" }, ok: "Anlegen" }); if (r && r.input) { await call("admin-save-group", { name: r.input }); await done("Gruppe angelegt."); } },
+    "grp-edit": async (d) => { const g = A.data.groups.find((x) => x.id === d.id); const r = await PT.ask({ title: "Gruppe umbenennen", input: { label: "Name", value: g.name }, ok: "Speichern" }); if (r && r.input) { await call("admin-save-group", { id: g.id, name: r.input, description: g.description }); await done("Gruppe gespeichert."); } },
+    "grp-del": async (d) => { if (await PT.confirm({ title: "Gruppe löschen?", text: "Die Events bleiben erhalten und werden zu Einzelevents.", ok: "Löschen", danger: true })) { await call("admin-delete-group", { id: d.id }); await done("Gruppe gelöscht."); } },
+    "ev-cancel": async (d) => {
+      const e = evById(d.id), r = await PT.ask({ title: "Event absagen?", text: `„${e.title}“ wird geschlossen, alle ${e.sold} gebuchten Tickets werden storniert, online bezahlte Beträge erstattet und alle Kunden per E-Mail informiert.`, reason: true, ok: "Event absagen", danger: true });
+      if (!r) return; const res = await call("admin-cancel-event", { eventId: d.id, reason: r.reason }); await done(`Event abgesagt – ${res.customers} Kunde(n) informiert.`);
+    },
+    "bk-paid": async (d) => { await call("admin-mark-paid", { id: d.id }); await done("Als bezahlt markiert."); },
+    "bk-delete": async (d) => {
+      const r = await PT.ask({ title: "Buchung löschen?", text: `${d.id} wird endgültig gelöscht, Plätze werden frei, online Bezahltes wird erstattet.`, reason: true, ok: "Löschen", danger: true });
+      if (r) { await call("admin-delete-booking", { id: d.id, reason: r.reason, notify: r.notify }); await done("Buchung gelöscht."); }
+    },
+    exclude: async (d) => {
+      const r = await PT.ask({ title: "Kunden ausschließen?", text: `${d.email} wird von „${d.title}“ ausgeschlossen. Seine Tickets für dieses Event werden entwertet und erstattet.`, reason: true, ok: "Ausschließen", danger: true });
+      if (r) { await call("admin-exclude", { eventId: d.event, email: d.email, reason: r.reason, notify: r.notify }); await done("Kunde ausgeschlossen."); }
+    },
+    "cust-del": async (d) => {
+      const r = await PT.ask({ title: "Kundendaten löschen?", text: `Alle Buchungen von ${d.email} werden endgültig gelöscht (aktive vorher storniert und erstattet).`, reason: true, ok: "Alles löschen", danger: true });
+      if (r) { await call("admin-delete-customer", { email: d.email, reason: r.reason, notify: r.notify }); await done("Kundendaten gelöscht."); }
     }
   });
   function renderAdminKeep() { PT.renderAdmin(); window.scrollTo(0, 0); }

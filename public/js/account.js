@@ -118,9 +118,10 @@
     }
     root.innerHTML = `<div class="page-head"><div><h2>Meine Buchungen</h2><p class="muted">${esc(s.email)}</p></div>
       <button class="btn secondary" data-act="logout">Abmelden</button></div><div class="skeleton"></div><div class="skeleton"></div>`;
-    let bookings;
+    let bookings, bookingsMeta = {};
     try {
-      bookings = (await PT.api("my-bookings", { auth: "user" })).bookings;
+      const res = await PT.api("my-bookings", { auth: "user" });
+      bookings = res.bookings; bookingsMeta = res;
     } catch (err) {
       if (!PT.state.session) return;
       root.innerHTML += `<div class="alert err">${esc(err.message)}</div>`;
@@ -130,11 +131,18 @@
     const upcoming = bookings.filter(isUpcoming), past = bookings.filter((b) => !isUpcoming(b));
     const card = (b) => {
       const cancelled = b.status === "storniert";
+      const pay = cancelled ? "" : b.status === "zahlung offen" ? `<span class="badge warn">Zahlung ausstehend</span>`
+        : b.paymentStatus === "bezahlt" ? `<span class="badge">Bezahlt</span>`
+        : b.paymentStatus === "wird geprüft" ? `<span class="badge warn">Zahlung wird geprüft</span>`
+        : b.paymentMethod === "bar" ? `<span class="badge warn">Zahlung an der Kasse offen</span>` : "";
+      const cancelBtn = cancelled || b.status === "zahlung offen" ? ""
+        : b.canCancel ? `<button class="btn danger sm" data-act="cancel-booking" data-id="${esc(b.id)}" data-paid="${b.paymentMethod === "online" && b.paymentStatus === "bezahlt" ? 1 : 0}">Stornieren</button>`
+        : bookingsMeta.cancelEnabled ? `<span class="note">Online-Storno nicht mehr möglich (bis ${bookingsMeta.cancelHours} Std. vor Beginn)</span>` : "";
       return `<article class="booking">
         <div class="booking-head"><div><b>${esc(b.id)}</b><div class="muted" style="font-size:.84rem">gebucht am ${esc(PT.fmtCreated(b.createdAt))}</div></div>
-          <span class="badge ${cancelled ? "off" : ""}">${cancelled ? "Storniert" : "Bestätigt"}</span></div>
+          <div class="badges"><span class="badge ${cancelled ? "off" : ""}">${cancelled ? "Storniert" : b.status === "zahlung offen" ? "Offen" : "Bestätigt"}</span>${pay}</div></div>
         <div class="booking-body">${PT.groupItems(b.items).map((g) => PT.stubHTML(g, cancelled)).join("")}</div>
-        <div class="booking-foot"><span>${b.ticketCount} ${b.ticketCount === 1 ? "Ticket" : "Tickets"}${b.mailStatus === "gesendet" ? " · Bestätigung per E-Mail gesendet" : ""}</span><b style="color:var(--ink)">${fmtEur(b.total)}</b></div></article>`;
+        <div class="booking-foot"><span>${b.ticketCount} ${b.ticketCount === 1 ? "Ticket" : "Tickets"}${b.mailStatus === "gesendet" ? " · Bestätigung per E-Mail gesendet" : ""}${cancelled && b.cancelNote ? " · " + esc(b.cancelNote) : ""}</span><span style="display:flex;gap:12px;align-items:center">${cancelBtn}<b style="color:var(--ink)">${fmtEur(b.total)}</b></span></div></article>`;
     };
     root.innerHTML = `<div class="page-head"><div><h2>Meine Buchungen</h2><p class="muted">${esc(s.email)}</p></div>
       <button class="btn secondary" data-act="logout">Abmelden</button></div>
@@ -152,6 +160,13 @@
     "login-verify": verifyCode,
     "login-back": () => { L.step = "email"; L.error = ""; L.info = ""; renderLogin(); },
     "login-after-order": () => { PT.closeModal("cartModal"); PT.openLogin({ email: PT.lastEmail || "", then: () => PT.go("konto") }); },
+    "cancel-booking": async (d) => {
+      const ok = await PT.confirm({ title: "Buchung stornieren?", text: d.paid === "1" ? `Die Buchung ${d.id} wird storniert. Der bezahlte Betrag wird erstattet.` : `Die Buchung ${d.id} wird storniert und die Plätze werden freigegeben.`, ok: "Jetzt stornieren", danger: true });
+      if (!ok) return;
+      await PT.api("cancel-booking", { method: "POST", auth: "user", body: { id: d.id } });
+      PT.toast("Buchung storniert. Du erhältst eine Bestätigung per E-Mail.");
+      PT.loadShop(true); PT.renderAccount();
+    },
     logout: async () => {
       try { await PT.api("auth-logout", { method: "POST", auth: "user" }); } catch {}
       PT.clearSession();
